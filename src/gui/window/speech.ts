@@ -35,27 +35,35 @@ export function createSpeech(ctx: Ctx): Speech {
   const player = createPlayer()
 
   let generation = 0
-  let queue: Promise<void> = Promise.resolve()
+  let synthesisTail: Promise<void> = Promise.resolve()
+  let playbackTail: Promise<void> = Promise.resolve()
+  // A new synthesis waits until the playback TWO positions before it ends.
+  // This bounds buffered audio to one lookahead chunk across speak() calls.
+  let prefetchGate: Promise<void> = Promise.resolve()
+  let pending = 0
   let lastError = ""
-  /** Request of the chunk being synthesized, so Stop aborts the cloud call in flight. */
   let inFlight: AbortController | undefined
-  /** Reply that was stopped, so its remaining blocks stay silent instead of resuming. */
   let hushed = ""
-  /** Block being read, used to silence the rest of its reply when it is stopped. */
   let currentID = ""
 
-  const perform = async (text: string, id: string, ticket: number) => {
-    const clean = plainText(text)
-    if (!clean) return
+  const report = (error: unknown, ticket: number) => {
+    if (ticket !== generation) return
+    const failure = String(error)
+    if (failure === lastError) return
+    lastError = failure
+    ctx.toast.show({ title: ctx.t("status.speakFailed"), description: failure, variant: "error" })
+  }
 
-    currentID = id
-    const controller = new AbortController()
-    inFlight = controller
+  const enqueue = (part: string, id: string, index: number, ticket: number): Promise<void> => {
+    pending++
     setSpeaking(true)
-    try {
-      for (const [index, part] of chunk(clean, CHUNK_SIZE).entries()) {
-        if (ticket !== generation) return
-
+    const previousPlayback = playbackTail
+    const gate = prefetchGate
+    const ready = Promise.all([synthesisTail, gate]).then(async () => {
+      if (ticket !== generation) return
+      const controller = new AbortController()
+      inFlight = controller
+      try {
         const settings = ctx.stores.settings.value
         const spoken = await ctx.main(Voice).speak({
           text: part,
@@ -73,45 +81,56 @@ export function createSpeech(ctx: Ctx): Speech {
             format: settings.speak.format,
           },
         }, { signal: controller.signal })
-
-        if (ticket !== generation) return
-        if (!spoken.audio) return
-
-        await player.play(spoken.audio, spoken.mime, settings.speak.outputDevice)
+        if (ticket !== generation || !spoken.audio) return
+        return { spoken, device: settings.speak.outputDevice }
+      } catch (error) {
+        report(error, ticket)
+      } finally {
+        if (inFlight === controller) inFlight = undefined
       }
-    } catch (error) {
+    })
+    synthesisTail = ready.then(() => {}, () => {})
+    const played = previousPlayback.then(async () => {
       if (ticket !== generation) return
-
-      const failure = String(error)
-      if (failure === lastError) return
-      lastError = failure
-      ctx.toast.show({ title: ctx.t("status.speakFailed"), description: failure, variant: "error" })
-    } finally {
-      if (inFlight === controller) inFlight = undefined
-      if (ticket === generation) setSpeaking(false)
-    }
+      // The stop button must target the audible reply, not the prefetched reply.
+      currentID = id
+      const result = await ready
+      if (ticket !== generation || !result) return
+      await player.play(result.spoken.audio, result.spoken.mime, result.device)
+    }).catch((error) => report(error, ticket)).finally(() => {
+      if (ticket !== generation) return
+      pending--
+      if (pending === 0) {
+        currentID = ""
+        setSpeaking(false)
+      }
+    })
+    playbackTail = played.then(() => {}, () => {})
+    prefetchGate = previousPlayback
+    return played
   }
 
   const speak: Speak = (text, id) => {
-    // A reply the user cut keeps quiet: its remaining blocks belong to that reply.
     if (hushed && id.startsWith(hushed)) return Promise.resolve()
     if (hushed) hushed = ""
-
+    const clean = plainText(text)
+    if (!clean) return Promise.resolve()
     const ticket = generation
-    const job = queue.then(() => (ticket === generation ? perform(text, id, ticket) : undefined))
-    queue = job.catch(() => {})
-    return job
+    const jobs = chunk(clean, CHUNK_SIZE).map((part, index) => enqueue(part, id, index, ticket))
+    return Promise.all(jobs).then(() => {})
   }
-
   const cancel = () => {
-    inFlight?.abort()
-    inFlight = undefined
     if (currentID) {
       const cut = currentID.lastIndexOf(":")
       hushed = cut > 0 ? currentID.slice(0, cut) : currentID
     }
     generation++
-    queue = Promise.resolve()
+    inFlight?.abort()
+    inFlight = undefined
+    // Keep synthesisTail so an old request can settle before a new one begins.
+    playbackTail = Promise.resolve()
+    prefetchGate = Promise.resolve()
+    pending = 0
     lastError = ""
     currentID = ""
     player.stop()
