@@ -1,7 +1,7 @@
 {
-  "name": "opencode-handsfree",
-  "version": "0.1.0",
-  "description": "Hands-free voice for OpenCode Desktop: speech-to-text dictation, spoken replies and a conversation loop.",
+  "name": "opencode-handsfree-streaming",
+  "version": "0.2.0",
+  "description": "Streaming voice for OpenCode Desktop with sentence buffering and concurrent audio prefetching.",
   "keywords": [
     "opencode",
     "opencode-plugin",
@@ -14,13 +14,13 @@
     "text-to-speech",
     "hands-free"
   ],
-  "homepage": "https://github.com/antmarpen/OpenCode-HandsFree#readme",
+  "homepage": "https://github.com/petermg/OpenCode-HandsFree-Streaming#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/antmarpen/OpenCode-HandsFree.git"
+    "url": "git+https://github.com/petermg/OpenCode-HandsFree-Streaming.git"
   },
   "bugs": {
-    "url": "https://github.com/antmarpen/OpenCode-HandsFree/issues"
+    "url": "https://github.com/petermg/OpenCode-HandsFree-Streaming/issues"
   },
   "author": "antmarpen (https://github.com/antmarpen)",
   "license": "MIT",
